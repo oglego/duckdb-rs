@@ -1,4 +1,6 @@
-use super::duckdb_state;
+use super::{
+    duckdb_error_type, duckdb_error_type_DUCKDB_ERROR_CONSTRAINT, duckdb_error_type_DUCKDB_ERROR_HTTP, duckdb_state,
+};
 use std::{error, fmt};
 
 /// Error Codes
@@ -51,8 +53,20 @@ pub enum ErrorCode {
     ParameterOutOfRange,
     /// File opened that is not a database file
     NotADatabase,
+    /// HTTP request failed
+    Http,
     /// SQL error or missing database
     Unknown,
+}
+
+impl ErrorCode {
+    pub fn from_duckdb_error_type(error_type: duckdb_error_type) -> Self {
+        match error_type {
+            duckdb_error_type_DUCKDB_ERROR_HTTP => Self::Http,
+            duckdb_error_type_DUCKDB_ERROR_CONSTRAINT => Self::ConstraintViolation,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +79,13 @@ impl Error {
     pub fn new(result_code: duckdb_state) -> Self {
         Self {
             code: ErrorCode::Unknown,
+            extended_code: result_code,
+        }
+    }
+
+    pub fn with_error_type(result_code: duckdb_state, error_type: duckdb_error_type) -> Self {
+        Self {
+            code: ErrorCode::from_duckdb_error_type(error_type),
             extended_code: result_code,
         }
     }
@@ -89,4 +110,37 @@ impl error::Error for Error {
 
 pub fn code_to_str(_: duckdb_state) -> &'static str {
     "Unknown error code"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v1::{duckdb_error_type_DUCKDB_ERROR_CATALOG, duckdb_error_type_DUCKDB_ERROR_INVALID};
+
+    #[test]
+    fn maps_duckdb_error_types() {
+        assert_eq!(
+            ErrorCode::from_duckdb_error_type(duckdb_error_type_DUCKDB_ERROR_HTTP),
+            ErrorCode::Http
+        );
+        assert_eq!(
+            ErrorCode::from_duckdb_error_type(duckdb_error_type_DUCKDB_ERROR_CONSTRAINT),
+            ErrorCode::ConstraintViolation
+        );
+        assert_eq!(
+            ErrorCode::from_duckdb_error_type(duckdb_error_type_DUCKDB_ERROR_CATALOG),
+            ErrorCode::Unknown
+        );
+        assert_eq!(
+            ErrorCode::from_duckdb_error_type(duckdb_error_type_DUCKDB_ERROR_INVALID),
+            ErrorCode::Unknown
+        );
+    }
+
+    #[test]
+    fn with_error_type_keeps_result_code() {
+        let err = Error::with_error_type(1, duckdb_error_type_DUCKDB_ERROR_HTTP);
+        assert_eq!(err.code, ErrorCode::Http);
+        assert_eq!(err.extended_code, 1);
+    }
 }

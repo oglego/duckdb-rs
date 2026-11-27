@@ -263,7 +263,19 @@ pub(crate) fn duckdb_failure_from_state(code: ffi::duckdb_state, message: Option
 
 #[inline]
 fn duckdb_failure_from_error_type(error_type: ffi::duckdb_error_type, message: Option<String>) -> Error {
-    Error::DuckDBFailure(ffi::Error::new(error_type as ffi::duckdb_state), message)
+    Error::DuckDBFailure(
+        ffi::Error::with_error_type(error_type as ffi::duckdb_state, error_type),
+        message,
+    )
+}
+
+#[inline]
+pub(crate) fn duckdb_failure_from_state_and_type(
+    code: ffi::duckdb_state,
+    error_type: ffi::duckdb_error_type,
+    message: Option<String>,
+) -> Error {
+    Error::DuckDBFailure(ffi::Error::with_error_type(code, error_type), message)
 }
 
 #[inline]
@@ -341,8 +353,9 @@ pub fn result_from_duckdb_result(code: ffi::duckdb_state, result: *mut ffi::duck
             result_from_duckdb_state(code, Some("result is null".to_string()))
         } else {
             let message = result_error_message(result);
+            let error_type = ffi::duckdb_result_error_type(result);
             ffi::duckdb_destroy_result(result);
-            result_from_duckdb_state(code, message)
+            Err(duckdb_failure_from_state_and_type(code, error_type, message))
         }
     }
 }
@@ -428,6 +441,7 @@ mod tests {
 
     use super::{Error, result_from_duckdb_error_data};
     use crate::ffi;
+    use crate::ffi::ErrorCode;
 
     #[test]
     fn result_from_duckdb_error_data_accepts_null() {
@@ -483,8 +497,23 @@ mod tests {
                     err.extended_code,
                     ffi::duckdb_error_type_DUCKDB_ERROR_INTERNAL as ffi::duckdb_state
                 );
+                assert_eq!(err.code, ErrorCode::Unknown);
                 assert_eq!(message, "synthetic error");
             }
+            err => panic!("unexpected error: {err:?}"),
+        }
+    }
+
+    #[test]
+    fn result_from_duckdb_error_data_maps_http_error() {
+        let message = CString::new("HTTP Error: HTTP GET error (HTTP 404 Not Found)").unwrap();
+        let error_data =
+            unsafe { ffi::duckdb_create_error_data(ffi::duckdb_error_type_DUCKDB_ERROR_HTTP, message.as_ptr()) };
+
+        let err = unsafe { result_from_duckdb_error_data(error_data) }.unwrap_err();
+
+        match err {
+            Error::DuckDBFailure(err, Some(_)) => assert_eq!(err.code, ErrorCode::Http),
             err => panic!("unexpected error: {err:?}"),
         }
     }

@@ -1156,6 +1156,91 @@ mod test {
     }
 
     #[test]
+    fn test_constraint_error_code_from_execute_batch() -> Result<()> {
+        let db = checked_memory_handle();
+        db.execute_batch("CREATE TABLE foo(x TEXT NOT NULL)")?;
+
+        match db.execute_batch("INSERT INTO foo (x) VALUES (NULL)").unwrap_err() {
+            Error::DuckDBFailure(err, _) => assert_eq!(err.code, ErrorCode::ConstraintViolation),
+            err => panic!("Unexpected error {err}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_constraint_error_code_from_multi_statement_prepare() -> Result<()> {
+        let db = checked_memory_handle();
+        db.execute_batch("CREATE TABLE foo(x TEXT NOT NULL)")?;
+
+        match db.prepare("INSERT INTO foo (x) VALUES (NULL); SELECT 1").err().unwrap() {
+            Error::DuckDBFailure(err, _) => assert_eq!(err.code, ErrorCode::ConstraintViolation),
+            err => panic!("Unexpected error {err}"),
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "httpfs")]
+    fn spawn_http_404_server() -> String {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        format!("http://{addr}/x.parquet")
+    }
+
+    // Reproduces https://github.com/duckdb/duckdb-rs/issues/679
+    #[cfg(feature = "httpfs")]
+    #[test]
+    fn test_http_error_code_from_execute_batch() {
+        let url = spawn_http_404_server();
+        let db = checked_memory_handle();
+        match db
+            .execute_batch(&format!("SELECT * FROM read_parquet('{url}')"))
+            .unwrap_err()
+        {
+            Error::DuckDBFailure(err, msg) => {
+                assert_eq!(err.code, ErrorCode::Http, "message: {msg:?}");
+            }
+            err => panic!("Unexpected error {err}"),
+        }
+    }
+
+    #[cfg(feature = "httpfs")]
+    #[test]
+    fn test_http_error_from_prepare_is_reported() {
+        let url = spawn_http_404_server();
+        let db = checked_memory_handle();
+        match db
+            .prepare(&format!("SELECT * FROM read_parquet('{url}')"))
+            .err()
+            .unwrap()
+        {
+            Error::DuckDBFailure(_, Some(msg)) => assert!(msg.contains("404"), "message: {msg}"),
+            err => panic!("Unexpected error {err}"),
+        }
+    }
+
+    #[test]
+    fn test_other_error_types_stay_unknown() {
+        let db = checked_memory_handle();
+        match db.execute_batch("SELECT * FROM no_such_table").unwrap_err() {
+            Error::DuckDBFailure(err, _) => assert_eq!(err.code, ErrorCode::Unknown),
+            err => panic!("Unexpected error {err}"),
+        }
+    }
+
+    #[test]
     fn test_notnull_constraint_error() -> Result<()> {
         let db = checked_memory_handle();
         db.execute_batch("CREATE TABLE foo(x TEXT NOT NULL)")?;
@@ -1165,8 +1250,7 @@ mod test {
 
         match result.unwrap_err() {
             Error::DuckDBFailure(err, _) => {
-                // TODO(wangfenjin): Update errorcode
-                assert_eq!(err.code, ErrorCode::Unknown);
+                assert_eq!(err.code, ErrorCode::ConstraintViolation);
             }
             err => panic!("Unexpected error {err}"),
         }

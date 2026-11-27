@@ -9,8 +9,8 @@ use std::{
 use super::{Appender, Config, Connection, Result, ffi};
 use crate::{
     error::{
-        Error, result_from_duckdb_appender, result_from_duckdb_extract, result_from_duckdb_prepare,
-        result_from_duckdb_result,
+        Error, duckdb_failure_from_state_and_type, result_from_duckdb_appender, result_from_duckdb_extract,
+        result_from_duckdb_prepare, result_from_duckdb_result,
     },
     raw_statement::RawStatement,
     statement::Statement,
@@ -190,7 +190,8 @@ impl InnerConnection {
                 } else {
                     Some(CStr::from_ptr(c_err).to_string_lossy().to_string())
                 };
-                Some(Error::DuckDBFailure(ffi::Error::new(rc), msg))
+                let error_type = ffi::duckdb_result_error_type(&mut result as *mut _);
+                Some(duckdb_failure_from_state_and_type(rc, error_type, msg))
             }
         } else {
             None
