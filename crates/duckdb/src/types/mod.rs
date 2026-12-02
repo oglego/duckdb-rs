@@ -463,4 +463,38 @@ mod test {
         assert_eq!(Value::Null, row.get::<_, Value>(4)?);
         Ok(())
     }
+
+    // Regression test for https://github.com/duckdb/duckdb-rs/issues/221.
+    #[test]
+    fn test_timetz_reads_without_aborting() -> Result<()> {
+        use crate::{core::LogicalTypeId, types::TimeUnit};
+        let db = checked_memory_handle()?;
+        db.execute_batch("CREATE TABLE tz (x TIMETZ); INSERT INTO tz VALUES ('11:30:00+02'), (NULL)")?;
+
+        const ELEVEN_THIRTY: i64 = 41_400_000_000; // 11:30:00 in microseconds
+
+        let stmt = db.prepare("SELECT x FROM tz")?;
+        assert_eq!(stmt.column_logical_type(0).id(), LogicalTypeId::TimeTZ);
+        drop(stmt);
+
+        for sql in [
+            "SELECT TIMETZ '11:30:00+02'",
+            "SELECT TIMETZ '11:30:00-05'",
+            "SELECT x FROM tz WHERE x IS NOT NULL",
+        ] {
+            let v: Value = db.query_row(sql, [], |r| r.get(0))?;
+            assert_eq!(v, Value::Time64(TimeUnit::Microsecond, ELEVEN_THIRTY), "{sql}");
+        }
+
+        let v: Value = db.query_row("SELECT TIMETZ '1992-09-20 11:30:00.123456'", [], |r| r.get(0))?;
+        assert_eq!(v, Value::Time64(TimeUnit::Microsecond, ELEVEN_THIRTY + 123_456));
+
+        let mut stmt = db.prepare("SELECT x FROM tz ORDER BY x NULLS LAST")?;
+        let values = stmt.query_map([], |r| r.get::<_, Value>(0))?.collect::<Result<Vec<_>>>()?;
+        assert_eq!(values, vec![Value::Time64(TimeUnit::Microsecond, ELEVEN_THIRTY), Value::Null]);
+
+        let s: String = db.query_row("SELECT TIMETZ '11:30:00+02'::VARCHAR", [], |r| r.get(0))?;
+        assert_eq!(s, "11:30:00+02");
+        Ok(())
+    }
 }
